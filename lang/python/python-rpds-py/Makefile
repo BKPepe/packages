@@ -9,7 +9,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=python-rpds-py
 PKG_VERSION:=2026.9.1
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 
 PYPI_NAME:=rpds-py
 PYPI_SOURCE_NAME:=rpds_py
