@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Sat, 12 Dec 2026 19:00:00 +0100
+Subject: [PATCH] drop uv-dynamic-versioning from the build requirements
+
+The version comes from git through the uv-dynamic-versioning plugin of
+hatchling, which OpenWrt does not package. A build from the PyPI archive
+does not need the plugin, because hatchling takes the version from the
+PKG-INFO file of the archive.
+
+Upstream-Status: Inappropriate [OpenWrt builds without uv-dynamic-versioning]
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+
+---
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -26,7 +26,7 @@ dev = [
+ ]
+ 
+ [build-system]
+-requires = ["hatchling", "uv-dynamic-versioning"]
++requires = ["hatchling"]
+ build-backend = "hatchling.build"
+ 
+ [tool.hatch.version]
