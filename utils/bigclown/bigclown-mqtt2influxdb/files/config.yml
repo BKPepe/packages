@@ -2,14 +2,27 @@
 
 # MQTT configuration
 mqtt:
-  #host: 127.0.0.1
-  #port: 1883
+  host: 127.0.0.1
+  port: 1883
+  #username: user
+  #password: secret
 
 # InfluxDB configuration
+#
+# InfluxDB 3: token is an API token, bucket is the database, org is not used
+#             by the server but has to be set.
+# InfluxDB 2: token is an API token, org and bucket as created in InfluxDB.
+# InfluxDB 1.8: token is "username:password" (any text without
+#               authentication), bucket is "database/retention-policy",
+#               for example "node/autogen", and org is not used.
+#
+# Use "https://hostname" as the host for TLS.
 influxdb:
-  #host: 127.0.0.1
-  #port: 8086
-  #database: node
+  host: 127.0.0.1
+  port: 8181
+  token: your-api-token
+  org: your-organization
+  bucket: node
 
 # This is default configuration used to mirror all values produced by default
 # BigClown modules firmware. You might want to add your topics or drop those for
@@ -24,11 +37,12 @@ points:
       channel: $.topic[3]
 
   - measurement: relative-humidity
-    topic: node/+/hygrometer/0:4/relative-humidity
+    topic: node/+/hygrometer/+/relative-humidity
     fields:
       value: $.payload
     tags:
       id: $.topic[1]
+      channel: $.topic[3]
 
   - measurement: illuminance
     topic: node/+/lux-meter/0:0/illuminance
@@ -65,3 +79,17 @@ points:
     tags:
       id: $.topic[1]
       channel: $.topic[3]
+
+  - measurement: tvoc
+    topic: node/+/voc-lp-sensor/0:0/tvoc
+    fields:
+      value: $.payload
+    tags:
+      id: $.topic[1]
+
+  - measurement: tvoc
+    topic: node/+/voc-sensor/0:0/tvoc
+    fields:
+      value: $.payload
+    tags:
+      id: $.topic[1]

@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Sat, 12 Dec 2026 19:10:00 +0100
+Subject: [PATCH] exit after a shutdown signal
+
+The signal handler stops the bridge, but the process stays. When the
+bridge is connected, run() returns into the loop of the CLI, which
+starts a new bridge that connects again. When the CLI waits to retry a
+failed connection, the handler returns into that wait. procd then has to
+kill the service after its timeout.
+
+Exit from the handler once the bridge is stopped.
+
+Upstream-Status: Submitted [https://github.com/hardwario/mqtt2influxdb/pull/36]
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+
+---
+--- a/mqtt2influxdb/mqtt2influxdb.py
++++ b/mqtt2influxdb/mqtt2influxdb.py
+@@ -88,6 +88,8 @@ class Mqtt2InfluxDB:
+         sig_name = signal.Signals(signum).name
+         logging.info("Received %s signal, shutting down...", sig_name)
+         self.stop()
++        # Leave the retry loop of the CLI, which would start a new bridge
++        sys.exit(0)
+ 
+     def stop(self) -> None:
+         """Stop the bridge and clean up resources."""

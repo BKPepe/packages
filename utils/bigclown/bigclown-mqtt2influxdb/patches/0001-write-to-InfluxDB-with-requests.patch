@@ -1,0 +1,207 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Sat, 12 Dec 2026 19:00:00 +0100
+Subject: [PATCH] write to InfluxDB with requests
+
+influxdb3-python imports pyarrow and pyarrow.flight when it is loaded,
+even if the program only writes. OpenWrt has no Apache Arrow, no gRPC
+and no pyarrow, and pyarrow alone takes more than 100 MB.
+
+The bridge only builds points and writes them, so do that with requests,
+which is a dependency already. The new module keeps the two names the
+bridge imports, InfluxDBClient3 and Point, and sends the same request as
+influxdb3-python does here: line protocol to /api/v2/write with a Token
+authorization header. InfluxDB 3, 2.x and 1.8 accept it.
+
+A host without a scheme now means plain HTTP. With influxdb3-python the
+documented "host: localhost" ends in an invalid URL and the bridge does
+not start.
+
+Upstream-Status: Pending [https://github.com/hardwario/mqtt2influxdb/issues/34]
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+
+---
+--- /dev/null
++++ b/mqtt2influxdb/influxdb.py
+@@ -0,0 +1,155 @@
++"""Minimal InfluxDB write client.
++
++Covers the part of influxdb3-python that the bridge uses: build a point,
++serialize it to line protocol and send it to the /api/v2/write endpoint,
++which InfluxDB 3, 2.x and 1.8 all provide.
++"""
++
++import gzip
++import math
++from datetime import datetime, timezone
++
++import requests
++
++WRITE_TIMEOUT = 10  # seconds
++
++_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
++
++_WHITESPACE = {"\n": r"\n", "\t": r"\t", "\r": r"\r"}
++_ESCAPE_MEASUREMENT = str.maketrans({",": r"\,", " ": r"\ ", **_WHITESPACE})
++_ESCAPE_KEY = str.maketrans({",": r"\,", "=": r"\=", " ": r"\ ", **_WHITESPACE})
++_ESCAPE_STRING = str.maketrans({'"': r"\"", "\\": r"\\"})
++
++
++class InfluxDBError(Exception):
++    """InfluxDB refused a write."""
++
++
++class Point:
++    """A single measurement with tags, fields and a timestamp."""
++
++    def __init__(self, measurement_name) -> None:
++        self._name = measurement_name
++        self._tags = {}
++        self._fields = {}
++        self._time = None
++
++    def time(self, time: datetime) -> "Point":
++        self._time = time
++        return self
++
++    def tag(self, key, value) -> "Point":
++        self._tags[key] = value
++        return self
++
++    def field(self, key, value) -> "Point":
++        self._fields[key] = value
++        return self
++
++    def to_line_protocol(self) -> str:
++        """Serialize the point, or return an empty string if it has no fields."""
++        fields = []
++        for key, value in sorted(self._fields.items()):
++            formatted = _format_field_value(key, value)
++            if formatted is not None:
++                fields.append(f"{_escape_key(key)}={formatted}")
++        if not fields:
++            return ""
++
++        line = str(self._name).translate(_ESCAPE_MEASUREMENT)
++        for key, value in sorted(self._tags.items()):
++            if value is None:
++                continue
++            key = _escape_key(key)
++            value = _escape_key(value)
++            if value.endswith("\\"):
++                # A trailing backslash would escape the separator after it
++                value += " "
++            if key and value:
++                line += f",{key}={value}"
++
++        line += " " + ",".join(fields)
++        if self._time is not None:
++            line += f" {_to_nanoseconds(self._time)}"
++        return line
++
++
++def _escape_key(key) -> str:
++    return str(key).translate(_ESCAPE_KEY)
++
++
++def _format_field_value(key, value) -> str | None:
++    if value is None:
++        return None
++    # bool is a subclass of int, so it has to be checked first
++    if isinstance(value, bool):
++        return "true" if value else "false"
++    if isinstance(value, int):
++        return f"{value}i"
++    if isinstance(value, float):
++        if not math.isfinite(value):
++            return None
++        return repr(value).removesuffix(".0")
++    if isinstance(value, str):
++        return f'"{value.translate(_ESCAPE_STRING)}"'
++    raise ValueError(f'Type: "{type(value)}" of field: "{key}" is not supported.')
++
++
++def _to_nanoseconds(time: datetime) -> int:
++    if time.tzinfo is None:
++        time = time.replace(tzinfo=timezone.utc)
++    delta = time - _EPOCH
++    seconds = delta.days * 86400 + delta.seconds
++    return seconds * 10**9 + delta.microseconds * 10**3
++
++
++class InfluxDBClient3:
++    """Write points to InfluxDB over HTTP."""
++
++    def __init__(
++        self,
++        host: str,
++        token: str,
++        org: str,
++        database: str,
++        enable_gzip: bool = False,
++    ) -> None:
++        if "://" not in host:
++            host = f"http://{host}"
++        self._url = f"{host.rstrip('/')}/api/v2/write"
++        self._org = org
++        self._database = database
++        self._enable_gzip = enable_gzip
++        self._session = requests.Session()
++        self._session.headers["Authorization"] = f"Token {token}"
++
++    def write(self, record: Point, database: str | None = None) -> None:
++        """Send one point, raise if the server does not accept it."""
++        line = record.to_line_protocol()
++        if not line:
++            return
++
++        body = line.encode("utf-8")
++        headers = {"Content-Type": "text/plain; charset=utf-8"}
++        if self._enable_gzip:
++            body = gzip.compress(body)
++            headers["Content-Encoding"] = "gzip"
++
++        response = self._session.post(
++            self._url,
++            params={
++                "org": self._org,
++                "bucket": database or self._database,
++                "precision": "ns",
++            },
++            data=body,
++            headers=headers,
++            timeout=WRITE_TIMEOUT,
++        )
++        if not response.ok:
++            raise InfluxDBError(
++                f"HTTP {response.status_code}: {response.text.strip()}"
++            )
++
++    def close(self) -> None:
++        self._session.close()
+--- a/mqtt2influxdb/mqtt2influxdb.py
++++ b/mqtt2influxdb/mqtt2influxdb.py
+@@ -11,12 +11,12 @@ import jsonpath_ng
+ import paho.mqtt.client as mqtt
+ import pycron
+ import requests
+-from influxdb_client_3 import InfluxDBClient3, Point
+ from requests.auth import HTTPBasicAuth
+ from requests.exceptions import RequestException
+ 
+ from .config import Config, FieldConfig
+ from .expr import variable_to_jsonpath
++from .influxdb import InfluxDBClient3, Point
+ 
+ # Constants
+ HTTP_TIMEOUT = 10  # seconds
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -25,7 +25,6 @@ classifiers = [
+ dependencies = [
+     "pyyaml>=6.0",
+     "paho-mqtt>=2.0",
+-    "influxdb3-python>=0.10",
+     "pydantic>=2.0",
+     "jsonpath-ng>=1.6",
+     "pycron>=3.0",
